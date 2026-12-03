@@ -1,0 +1,583 @@
+
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AIR CONTROL PRO 3.0</title>
+
+<style>
+*{box-sizing:border-box}
+
+body{
+ margin:0;
+ background:#070c17;
+ color:white;
+ font-family:Tahoma,sans-serif;
+ text-align:center;
+}
+
+header{
+ padding:22px 10px;
+ background:#101a2d;
+ border-bottom:2px solid #00eaff;
+}
+
+h1{
+ color:#00eaff;
+ font-size:30px;
+ letter-spacing:3px;
+ margin:5px;
+}
+
+main{
+ width:94%;
+ max-width:650px;
+ margin:20px auto;
+}
+
+.camera{
+ position:relative;
+ width:100%;
+ overflow:hidden;
+ border:2px solid #00dfff;
+ border-radius:15px;
+ background:#101a2d;
+}
+
+video{
+ width:100%;
+ display:block;
+ transform:scaleX(-1);
+}
+
+canvas{
+ position:absolute;
+ inset:0;
+ width:100%;
+ height:100%;
+ transform:scaleX(-1);
+ pointer-events:none;
+}
+
+button{
+ border:0;
+ border-radius:10px;
+ padding:13px 20px;
+ font-size:14px;
+ font-weight:bold;
+ background:#00dfff;
+ color:#00101a;
+ margin:5px;
+ cursor:pointer;
+}
+
+button:disabled{opacity:.4}
+.stop{background:#ff4e68;color:white}
+
+.panel{
+ background:#111e33;
+ border:1px solid #243b58;
+ border-radius:12px;
+ padding:15px;
+ margin:12px 0;
+}
+
+.grid{
+ display:grid;
+ grid-template-columns:1fr 1fr;
+ gap:10px;
+}
+
+.grid .panel{margin:0}
+
+.status{color:#00eaff;font-weight:bold}
+
+small{color:#9eb1ca}
+
+input[type=range]{
+ width:100%;
+ accent-color:#00eaff;
+}
+
+#demo{
+ padding:25px;
+ background:#14243b;
+ border:1px solid #31516d;
+ border-radius:12px;
+ margin-top:15px;
+}
+
+#cursor{
+ position:fixed;
+ width:23px;
+ height:23px;
+ border:3px solid #00eaff;
+ border-radius:50%;
+ background:#00eaff33;
+ box-shadow:0 0 15px #00eaff;
+ pointer-events:none;
+ z-index:9999;
+ display:none;
+ transform:translate(-50%,-50%);
+}
+
+#cursor.click{
+ background:#00ff9d;
+ border-color:#00ff9d;
+ box-shadow:0 0 20px #00ff9d;
+}
+
+</style>
+</head>
+
+<body>
+
+<header>
+<h1>AIR CONTROL</h1>
+<p>PRO 3.0 | SMOOTH TRACKING</p>
+</header>
+
+<main>
+
+<div class="camera">
+<video id="video" autoplay muted playsinline></video>
+<canvas id="canvas"></canvas>
+</div>
+
+<div>
+<button id="start">روشن کردن دوربین</button>
+<button id="stop" class="stop" disabled>توقف دوربین</button>
+</div>
+
+<div class="grid">
+
+<div class="panel">
+<small>وضعیت دوربین</small>
+<p id="cameraStatus" class="status">خاموش</p>
+</div>
+
+<div class="panel">
+<small>تشخیص دست</small>
+<p id="handStatus" class="status">منتظر دست</p>
+</div>
+
+<div class="panel">
+<small>حرکت فعلی</small>
+<p id="gesture" class="status">---</p>
+</div>
+
+<div class="panel">
+<small>پردازش</small>
+<p id="fps" class="status">0 FPS</p>
+</div>
+
+</div>
+
+<div class="panel">
+<h3>تنظیمات حرکت</h3>
+
+<label>نرمی حرکت نشانگر</label>
+<p id="smoothValue">85%</p>
+<input id="smooth" type="range"
+min="50" max="97" value="85">
+
+<br><br>
+
+<label>سرعت نشانگر</label>
+<p id="speedValue">100%</p>
+<input id="speed" type="range"
+min="50" max="150" value="100">
+
+</div>
+
+<div id="demo">
+<h2>محیط آزمایش</h2>
+<p>انگشت اشاره را حرکت بده.</p>
+<p>شست و اشاره را به هم نزدیک کن.</p>
+<p id="demoStatus">منتظر حرکت دست...</p>
+</div>
+
+<div class="panel">
+<h3>راهنمای کنترل</h3>
+<p>☝️ اشاره: حرکت نشانگر</p>
+<p>👌 شست و اشاره: کلیک آزمایشی</p>
+<p>✋ حرکت عمودی: اسکرول</p>
+</div>
+
+</main>
+
+<div id="cursor"></div>
+
+<script src="https://unpkg.com/@mediapipe/hands/hands.js"></script>
+
+<script>
+
+const video=document.getElementById("video");
+const canvas=document.getElementById("canvas");
+const ctx=canvas.getContext("2d");
+
+const cursor=document.getElementById("cursor");
+
+let stream=null;
+let hands=null;
+let running=false;
+let busy=false;
+let raf=null;
+
+let smoothX=null;
+let smoothY=null;
+
+let previousScrollY=null;
+let lastScroll=0;
+let lastClick=0;
+
+let frameCounter=0;
+let lastFpsTime=performance.now();
+
+const smoothInput=document.getElementById("smooth");
+const speedInput=document.getElementById("speed");
+
+smoothInput.oninput=()=>{
+ document.getElementById("smoothValue").textContent=
+ smoothInput.value+"%";
+};
+
+speedInput.oninput=()=>{
+ document.getElementById("speedValue").textContent=
+ speedInput.value+"%";
+};
+
+function setStatus(id,text){
+ document.getElementById(id).textContent=text;
+}
+
+function dist(a,b){
+ return Math.hypot(a.x-b.x,a.y-b.y);
+}
+
+// رسم اسکلت دست
+function drawHand(points){
+
+ const lines=[
+ [0,1],[1,2],[2,3],[3,4],
+ [0,5],[5,6],[6,7],[7,8],
+ [5,9],[9,10],[10,11],[11,12],
+ [9,13],[13,14],[14,15],[15,16],
+ [13,17],[17,18],[18,19],[19,20],
+ [0,17]
+ ];
+
+ ctx.lineWidth=4;
+ ctx.strokeStyle="#00eaff";
+
+ for(const [a,b] of lines){
+  ctx.beginPath();
+  ctx.moveTo(points[a].x*canvas.width,
+             points[a].y*canvas.height);
+  ctx.lineTo(points[b].x*canvas.width,
+             points[b].y*canvas.height);
+  ctx.stroke();
+ }
+
+ for(const p of points){
+  ctx.beginPath();
+  ctx.arc(p.x*canvas.width,
+          p.y*canvas.height,4,0,Math.PI*2);
+  ctx.fillStyle="white";
+  ctx.fill();
+ }
+}
+
+// فیلتر نرم حرکت
+function smoothMovement(targetX,targetY){
+
+ const alpha=Number(smoothInput.value)/100;
+ const speed=Number(speedInput.value)/100;
+
+ if(smoothX===null){
+  smoothX=targetX;
+  smoothY=targetY;
+ }else{
+
+  smoothX += (targetX-smoothX)*(1-alpha)*speed;
+  smoothY += (targetY-smoothY)*(1-alpha)*speed;
+
+ }
+
+ return {x:smoothX,y:smoothY};
+}
+
+// کلیک آزمایشی
+function testClick(){
+
+ const now=Date.now();
+
+ if(now-lastClick<650)return;
+
+ lastClick=now;
+
+ const demo=document.getElementById("demo");
+
+ demo.style.border="2px solid #00ff9d";
+ setStatus("demoStatus","کلیک تشخیص داده شد!");
+
+ cursor.classList.add("click");
+
+ setTimeout(()=>{
+  demo.style.border="1px solid #31516d";
+  cursor.classList.remove("click");
+ },300);
+
+}
+
+// دریافت نتایج هوش مصنوعی
+function onResults(results){
+
+ if(!running)return;
+
+ canvas.width=video.videoWidth;
+ canvas.height=video.videoHeight;
+
+ ctx.clearRect(0,0,canvas.width,canvas.height);
+
+ frameCounter++;
+
+ const now=performance.now();
+
+ if(now-lastFpsTime>=1000){
+
+  setStatus("fps",frameCounter+" FPS");
+
+  frameCounter=0;
+  lastFpsTime=now;
+
+ }
+
+ const detected=results.multiHandLandmarks;
+
+ if(!detected || detected.length===0){
+
+  setStatus("handStatus","دستی پیدا نشد");
+  setStatus("gesture","---");
+  setStatus("demoStatus","منتظر دست...");
+
+  cursor.style.display="none";
+
+  smoothX=null;
+  smoothY=null;
+  previousScrollY=null;
+
+  return;
+ }
+
+ setStatus("handStatus","دست شناسایی شد ✓");
+
+ const points=detected[0];
+
+ drawHand(points);
+
+ const index=points[8];
+ const thumb=points[4];
+
+ // موقعیت هدف
+ const targetX=(1-index.x)*window.innerWidth;
+ const targetY=index.y*window.innerHeight;
+
+ // فیلتر حرکتی
+ const pos=smoothMovement(targetX,targetY);
+
+ cursor.style.display="block";
+ cursor.style.left=pos.x+"px";
+ cursor.style.top=pos.y+"px";
+
+ // تشخیص گرفتن انگشت ها
+ const pinch=dist(index,thumb)<0.055;
+
+ if(pinch){
+
+  setStatus("gesture","PINCH / CLICK");
+
+  testClick();
+
+  previousScrollY=null;
+  return;
+
+ }
+
+ setStatus("gesture","HAND TRACKING");
+ setStatus("demoStatus","حرکت دست در حال ردیابی است");
+
+ // اسکرول نرم با تغییر موقعیت
+ if(previousScrollY!==null){
+
+  const delta=pos.y-previousScrollY;
+
+  if(Math.abs(delta)>3 &&
+     now-lastScroll>45){
+
+   window.scrollBy({
+    top:delta*0.8,
+    behavior:"instant"
+   });
+
+   lastScroll=now;
+  }
+ }
+
+ previousScrollY=pos.y;
+
+}
+
+// پردازش دوربین
+async function processFrame(){
+
+ if(!running)return;
+
+ if(!busy && video.readyState>=2){
+
+  busy=true;
+
+  try{
+   await hands.send({image:video});
+  }catch(error){
+   console.error(error);
+  }
+
+  busy=false;
+
+ }
+
+ if(running){
+  raf=requestAnimationFrame(processFrame);
+ }
+
+}
+
+// شروع دوربین
+async function startCamera(){
+
+ if(running)return;
+
+ try{
+
+  setStatus("cameraStatus","در حال اتصال...");
+
+  if(!navigator.mediaDevices?.getUserMedia){
+   throw new Error("برای دوربین باید از HTTPS استفاده کنی.");
+  }
+
+  stream=await navigator.mediaDevices.getUserMedia({
+
+   audio:false,
+
+   video:{
+    facingMode:"user",
+    width:{ideal:480},
+    height:{ideal:360},
+    frameRate:{ideal:30,max:30}
+   }
+
+  });
+
+  video.srcObject=stream;
+
+  await video.play();
+
+  if(typeof Hands==="undefined"){
+   throw new Error("کتابخانه تشخیص دست بارگذاری نشده است.");
+  }
+
+  hands=new Hands({
+
+   locateFile:file=>
+   "https://unpkg.com/@mediapipe/hands/"+file
+
+  });
+
+  hands.setOptions({
+
+   maxNumHands:1,
+   modelComplexity:0,
+   minDetectionConfidence:0.6,
+   minTrackingConfidence:0.6
+
+  });
+
+  hands.onResults(onResults);
+
+  running=true;
+
+  document.getElementById("start").disabled=true;
+  document.getElementById("stop").disabled=false;
+
+  setStatus("cameraStatus","فعال ✓");
+
+  processFrame();
+
+ }catch(error){
+
+  console.error(error);
+
+  alert("خطا: "+error.message);
+
+  stopCamera();
+
+ }
+
+}
+
+// توقف دوربین
+function stopCamera(){
+
+ running=false;
+
+ if(raf!==null){
+  cancelAnimationFrame(raf);
+  raf=null;
+ }
+
+ if(stream){
+  stream.getTracks().forEach(track=>track.stop());
+  stream=null;
+ }
+
+ video.srcObject=null;
+
+ if(hands){
+  hands.close();
+  hands=null;
+ }
+
+ ctx.clearRect(0,0,canvas.width,canvas.height);
+
+ cursor.style.display="none";
+
+ smoothX=null;
+ smoothY=null;
+ previousScrollY=null;
+ busy=false;
+
+ document.getElementById("start").disabled=false;
+ document.getElementById("stop").disabled=true;
+
+ setStatus("cameraStatus","خاموش");
+ setStatus("handStatus","منتظر دست");
+ setStatus("gesture","---");
+ setStatus("fps","0 FPS");
+ setStatus("demoStatus","منتظر شروع...");
+
+}
+
+document.getElementById("start")
+.addEventListener("click",startCamera);
+
+document.getElementById("stop")
+.addEventListener("click",stopCamera);
+
+window.addEventListener("pagehide",stopCamera);
+
+</script>
+
+</body>
+</html>
